@@ -204,6 +204,10 @@ class TalkieModel(nn.Module):
     ) -> torch.Tensor:
         """Sample one token per sequence in the batch."""
         logits = self.forward(x)
+        if t <= 0:
+            if top_p is not None or top_k is not None:
+                logits = apply_top_k_top_p(logits, top_p=top_p, top_k=top_k)
+            return torch.argmax(logits, dim=-1)
         if t != 1:
             logits = logits / t
         if top_p is not None or top_k is not None:
@@ -220,6 +224,22 @@ class TalkieModel(nn.Module):
     ) -> torch.Tensor:
         """Like :meth:`sample_batch` but *t* is a ``[B, 1]`` per-sequence temperature."""
         logits = self.forward(x)
+        non_positive = t <= 0
+        if torch.any(non_positive):
+            # Greedy decode for non-positive temperatures; sample otherwise.
+            greedy_logits = logits
+            if top_p is not None or top_k is not None:
+                greedy_logits = apply_top_k_top_p(greedy_logits, top_p=top_p, top_k=top_k)
+            greedy = torch.argmax(greedy_logits, dim=-1)
+            if torch.all(non_positive):
+                return greedy
+            safe_t = torch.where(non_positive, torch.ones_like(t), t)
+            logits = logits / safe_t
+            if top_p is not None or top_k is not None:
+                logits = apply_top_k_top_p(logits, top_p=top_p, top_k=top_k)
+            sampled = torch.argmax(logits + sample_gumbel(logits.shape, self.device), dim=-1)
+            return torch.where(non_positive.squeeze(-1), greedy, sampled)
+
         logits = logits / t
         if top_p is not None or top_k is not None:
             logits = apply_top_k_top_p(logits, top_p=top_p, top_k=top_k)
